@@ -15,7 +15,7 @@ import org.vita3k.emulator.data.InstallRepository
 import java.io.File
 
 enum class InstallType {
-    FIRMWARE, PKG, ARCHIVE, LICENSE
+    FIRMWARE, AUTO_FIRMWARE, PKG, ARCHIVE, LICENSE, FOLDER
 }
 
 enum class InstallResultStatus {
@@ -202,6 +202,88 @@ class InstallViewModel(application: Application) : AndroidViewModel(application)
     fun installArchiveFolder(paths: List<String>) {
         InstallServiceController.clearResult()
         InstallServiceController.startArchiveFolder(getApplication(), paths)
+    }
+
+    fun installAllFromFolder(paths: List<String>) {
+        if (paths.isEmpty()) return
+        InstallServiceController.clearResult()
+        beginInstall(R.string.install_status_preparing)
+        viewModelScope.launch {
+            val allFiles = paths.map(::File).filter(File::isFile)
+            val pkgFiles = allFiles.filter { it.extension.equals("pkg", ignoreCase = true) }
+            val archiveFiles = allFiles.filter {
+                it.extension.equals("zip", ignoreCase = true) ||
+                    it.extension.equals("vpk", ignoreCase = true)
+            }
+            val licenseFiles = allFiles.filter {
+                it.extension.equals("rif", ignoreCase = true) ||
+                    it.extension.equals("bin", ignoreCase = true)
+            }
+
+            val total = pkgFiles.size + archiveFiles.size
+            if (total == 0) {
+                installing = false
+                installResult = InstallResult(
+                    status = InstallResultStatus.ERROR,
+                    message = "No .pkg, .vpk, or .zip files found in the selected folder."
+                )
+                return@launch
+            }
+
+            var okCount = 0
+            val failures = mutableListOf<String>()
+            var idx = 0
+
+            for (pkg in pkgFiles) {
+                idx++
+                statusMessage = "Installing ($idx/$total): ${pkg.name}"
+                progress = ((idx - 1) * 100 / total)
+                val stem = pkg.nameWithoutExtension
+                val matchingLic = licenseFiles.firstOrNull {
+                    it.parentFile == pkg.parentFile && it.nameWithoutExtension.equals(stem, ignoreCase = true)
+                } ?: licenseFiles.firstOrNull {
+                    it.nameWithoutExtension.equals(stem, ignoreCase = true)
+                }
+                val zrif = if (matchingLic != null) {
+                    InstallRepository.convertRifToZrif(matchingLic.absolutePath)
+                } else {
+                    InstallRepository.findPkgZrif(pkg.absolutePath)
+                }
+                val ok = if (zrif.isNotBlank()) {
+                    InstallRepository.installPkg(pkg.absolutePath, zrif) { pct, _ ->
+                        progress = (((idx - 1) * 100 + pct) / total).coerceIn(0, 100)
+                    }
+                } else {
+                    false
+                }
+                if (ok) okCount++ else failures.add("${pkg.name} (missing/invalid license or install failed)")
+            }
+
+            for (arc in archiveFiles) {
+                idx++
+                statusMessage = "Installing ($idx/$total): ${arc.name}"
+                progress = ((idx - 1) * 100 / total)
+                val ok = InstallRepository.installArchive(arc.absolutePath, false) { pct, _ ->
+                    progress = (((idx - 1) * 100 + pct) / total).coerceIn(0, 100)
+                }
+                if (ok) okCount++ else failures.add(arc.name)
+            }
+
+            installing = false
+            progress = 100
+            completedInstallToken = System.currentTimeMillis()
+            installResult = if (failures.isEmpty()) {
+                InstallResult(
+                    status = InstallResultStatus.SUCCESS,
+                    message = "Installed $okCount of $total item(s) from folder."
+                )
+            } else {
+                InstallResult(
+                    status = if (okCount > 0) InstallResultStatus.PARTIAL else InstallResultStatus.ERROR,
+                    message = "Installed $okCount of $total.\nFailed:\n" + failures.joinToString("\n")
+                )
+            }
+        }
     }
 
     fun installLicense(path: String) {

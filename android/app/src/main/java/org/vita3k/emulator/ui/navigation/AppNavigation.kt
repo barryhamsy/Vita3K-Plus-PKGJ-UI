@@ -1,16 +1,20 @@
 package org.vita3k.emulator.ui.navigation
 
 import android.net.Uri
+import android.widget.Toast
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -24,9 +28,16 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import org.pkgj.android.PkgjManager
+import org.pkgj.android.PkgjScreen
 import org.vita3k.emulator.MainActivity
+import org.vita3k.emulator.StorageAccess
 import org.vita3k.emulator.data.AppStorage
 import org.vita3k.emulator.data.AppInfo
+import org.vita3k.emulator.data.DeviceAutoTuner
+import org.vita3k.emulator.data.FirmwareAutoInstaller
 import org.vita3k.emulator.ui.screens.AppInfoSheet
 import org.vita3k.emulator.ui.screens.AppsListScreen
 import org.vita3k.emulator.ui.screens.InitialSetupScreen
@@ -40,15 +51,21 @@ import org.vita3k.emulator.ui.screens.settings.SettingsRoute
 import org.vita3k.emulator.trophies.ui.screen.TrophyBrowserRoute
 import org.vita3k.emulator.trophies.ui.viewmodel.TrophyViewerViewModel
 import org.vita3k.emulator.ui.common.ImmersiveLandscapeEffect
+import org.vita3k.emulator.ui.viewmodel.AppAction
 import org.vita3k.emulator.ui.viewmodel.AppsListViewModel
 import org.vita3k.emulator.ui.viewmodel.InstallViewModel
 import org.vita3k.emulator.ui.viewmodel.InstallType
 import org.vita3k.emulator.ui.viewmodel.SettingsViewModel
 import org.vita3k.emulator.ui.viewmodel.UserManagementViewModel
+import org.vita3k.emulator.ui.vita.VitaControllerBus
+import org.vita3k.emulator.ui.vita.VitaGameLaunchOverlay
+import org.vita3k.emulator.ui.vita.VitaLiveAreaScreen
+import org.vita3k.emulator.ui.vita.VitaStartupBootOverlay
 
 private const val ROUTE_INITIAL_SETUP = "initial_setup"
 private const val ROUTE_INITIAL_SETUP_MANUAL = "initial_setup/manual"
 private const val ROUTE_APPS_LIST = "apps_list"
+private const val ROUTE_PKGJ = "pkgj"
 private const val ROUTE_SETTINGS = "settings"
 private const val ROUTE_USER_MANAGEMENT = "users"
 private const val ROUTE_TROPHIES = "trophies"
@@ -59,6 +76,7 @@ private val FIRMWARE_EXTENSIONS = setOf(".pup")
 private val PKG_EXTENSIONS = setOf(".pkg")
 private val ARCHIVE_EXTENSIONS = setOf(".zip", ".vpk")
 private val LICENSE_EXTENSIONS = setOf(".bin", ".rif")
+private val FOLDER_INSTALL_EXTENSIONS = setOf(".pkg", ".rif", ".bin", ".zip", ".vpk")
 
 private fun customConfigRoute(titleId: String, appName: String): String {
     return "settings/custom/${Uri.encode(titleId)}?appName=${Uri.encode(appName)}"
@@ -79,18 +97,84 @@ fun AppNavigation(
     val currentBackStackEntry by navController.currentBackStackEntryAsState()
     val context = LocalContext.current
     val activity = context as? MainActivity
+    val scope = rememberCoroutineScope()
     val trophyRouteActive = isTrophyRoute(currentBackStackEntry?.destination?.route)
     var showArchiveSourceDialog by remember { mutableStateOf(false) }
     var showStandaloneLicenseDialog by remember { mutableStateOf(false) }
+    var useVitaLiveArea by rememberSaveable { mutableStateOf(true) }
+    var showStartupBoot by rememberSaveable { mutableStateOf(true) }
+    var launchingApp by remember { mutableStateOf<AppInfo?>(null) }
+    var autoFirmwareBusy by remember { mutableStateOf(false) }
+    var autoFirmwareStatus by remember { mutableStateOf<String?>(null) }
+    val pkgjManager = remember(context) {
+        PkgjManager(context) {
+            appsListViewModel.reloadAppsList()
+        }
+    }
     val startDestination by produceState<String?>(initialValue = null, key1 = context) {
         value = if (AppStorage.isInitialSetupCompleted(context)) ROUTE_APPS_LIST else ROUTE_INITIAL_SETUP
     }
 
-    ImmersiveLandscapeEffect(activity = activity, enabled = trophyRouteActive)
+    fun startAutoFirmware() {
+        if (autoFirmwareBusy) return
+        val hostActivity = activity ?: return
+        hostActivity.runWithStorageAccess {
+            if (autoFirmwareBusy) return@runWithStorageAccess
+            autoFirmwareBusy = true
+            autoFirmwareStatus = "Starting..."
+            scope.launch {
+                val res = FirmwareAutoInstaller.downloadAndInstallAll(
+                    context = context,
+                    currentState = appsListViewModel.firmwareInstallState,
+                    onProgress = { msg -> autoFirmwareStatus = msg }
+                )
+                autoFirmwareBusy = false
+                autoFirmwareStatus = null
+                if (res.isSuccess) {
+                    appsListViewModel.reloadAppsList()
+                    Toast.makeText(context, "Firmware installed!", Toast.LENGTH_SHORT).show()
+                } else {
+                    val err = res.exceptionOrNull()?.message ?: "Failed"
+                    Toast.makeText(context, "Auto-Firmware failed: $err", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    ImmersiveLandscapeEffect(activity = activity, enabled = true)
+
+    val liveAreaControllerActive = currentBackStackEntry?.destination?.route == ROUTE_APPS_LIST &&
+        useVitaLiveArea &&
+        !showStartupBoot &&
+        launchingApp == null &&
+        !installViewModel.showInstallSheet &&
+        !installViewModel.installing &&
+        !installViewModel.showPkgLicenseDialog &&
+        installViewModel.installResult == null &&
+        !showArchiveSourceDialog &&
+        !showStandaloneLicenseDialog &&
+        appsListViewModel.infoDialogApp == null
+
+    SideEffect {
+        VitaControllerBus.isActive = liveAreaControllerActive
+    }
 
     LaunchedEffect(appsListViewModel.initialized) {
         if (appsListViewModel.initialized) {
             settingsViewModel.preloadGlobalSettings()
+            val tuned = DeviceAutoTuner.applyIfFirstRun(context)
+            if (tuned != null) {
+                settingsViewModel.load(titleId = null, force = true)
+                Toast.makeText(
+                    context,
+                    "Auto-tuned for ${tuned.profileName}: ${tuned.resolutionMultiplier}x, ${tuned.memoryMapping}",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+            pkgjManager.autoInstallPending(appsListViewModel.apps.map { it.titleId }.toSet())
+            if (!appsListViewModel.firmwareInstallState.isComplete && StorageAccess.hasStorageAccess(context)) {
+                startAutoFirmware()
+            }
         }
     }
 
@@ -107,6 +191,7 @@ fun AppNavigation(
             InstallType.FIRMWARE -> hostActivity.requestInstallFilePath(FIRMWARE_EXTENSIONS) { path ->
                 path?.let { installViewModel.installFirmware(it) }
             }
+            InstallType.AUTO_FIRMWARE -> startAutoFirmware()
             InstallType.PKG -> hostActivity.requestInstallFilePath(PKG_EXTENSIONS) { path ->
                 path?.let { installViewModel.onPkgPicked(it) }
             }
@@ -115,6 +200,11 @@ fun AppNavigation(
             }
             InstallType.LICENSE -> hostActivity.requestInstallFilePath(LICENSE_EXTENSIONS) { path ->
                 path?.let { installViewModel.installLicense(it) }
+            }
+            InstallType.FOLDER -> hostActivity.requestArchiveFolderPaths(FOLDER_INSTALL_EXTENSIONS) { paths ->
+                if (paths.isNotEmpty()) {
+                    installViewModel.installAllFromFolder(paths)
+                }
             }
         }
     }
@@ -181,6 +271,8 @@ fun AppNavigation(
                 when (it) {
                     InstallType.ARCHIVE -> showArchiveSourceDialog = true
                     InstallType.LICENSE -> showStandaloneLicenseDialog = true
+                    InstallType.FOLDER -> requestInstallPicker(InstallType.FOLDER)
+                    InstallType.AUTO_FIRMWARE -> startAutoFirmware()
                     else -> requestInstallPicker(it)
                 }
             }
@@ -258,64 +350,103 @@ fun AppNavigation(
         }
 
         composable(ROUTE_APPS_LIST) {
-            AppsListScreen(
-                apps = appsListViewModel.apps,
-                initialized = appsListViewModel.initialized,
-                loading = appsListViewModel.loading,
-                appVersion = appsListViewModel.appVersion,
-                searchQuery = appsListViewModel.searchQuery,
-                sortOption = appsListViewModel.sortOption,
-                viewMode = appsListViewModel.viewMode,
-                updateCheckInProgress = appsListViewModel.updateCheckInProgress,
-                updateCheckResult = appsListViewModel.updateCheckResult,
-                firmwareInstallState = appsListViewModel.firmwareInstallState,
-                actionInProgress = appsListViewModel.actionInProgress,
-                actionResultMessage = appsListViewModel.actionResultMessage,
-                selectionMode = appsListViewModel.selectionMode,
-                selectedAppIds = appsListViewModel.selectedAppIds,
-                resolveAvailableActions = { app -> appsListViewModel.getAvailableActions(app.titleId) },
-                onAppSelected = { app -> onAppLaunch(app) },
-                onRunAppAction = { app, action -> appsListViewModel.runAppAction(app, action) },
-                onPrepareAppActions = { app -> appsListViewModel.prepareAppActions(app) },
-                onShowAppInfo = { app -> appsListViewModel.showAppInfo(app) },
-                onToggleAppSelection = { app -> appsListViewModel.toggleAppSelection(app) },
-                onSetSelectionMode = { enabled -> appsListViewModel.updateSelectionMode(enabled) },
-                onSelectAllVisible = { appsListViewModel.selectAllVisibleApps() },
-                onRunBatchDeleteSelected = { appsListViewModel.runBatchDeleteSelected() },
-                onDismissActionResult = { appsListViewModel.dismissActionResult() },
-                onSearchChanged = { appsListViewModel.setSearch(it) },
-                onSortChanged = { appsListViewModel.setSort(it) },
-                onViewModeToggle = { appsListViewModel.toggleViewMode() },
-                onCheckForUpdates = { appsListViewModel.checkForUpdates() },
-                onDismissUpdateCheckResult = { appsListViewModel.dismissUpdateCheckResult() },
-                onRefresh = { appsListViewModel.refreshAppsList(syncCompatibility = true) },
-                onInstallClick = { installViewModel.showSheet() },
-                onOpenSettings = {
-                    navController.navigate(ROUTE_SETTINGS) {
-                        launchSingleTop = true
-                    }
-                },
-                onOpenTrophyManager = {
-                    navController.navigate(ROUTE_TROPHIES) {
-                        launchSingleTop = true
-                    }
-                },
-                onOpenUserManagement = {
-                    navController.navigate(ROUTE_USER_MANAGEMENT) {
-                        launchSingleTop = true
-                    }
-                },
-                onOpenWelcomeScreen = {
-                    navController.navigate(ROUTE_INITIAL_SETUP_MANUAL) {
-                        launchSingleTop = true
-                    }
-                },
-                onOpenCustomConfig = { app ->
-                    navController.navigate(customConfigRoute(app.titleId, app.title)) {
-                        launchSingleTop = true
-                    }
-                },
-                onCreateAppShortcut = onCreateAppShortcut
+            if (useVitaLiveArea) {
+                VitaLiveAreaScreen(
+                    apps = appsListViewModel.apps,
+                    firmwareInstallState = appsListViewModel.firmwareInstallState,
+                    autoFirmwareBusy = autoFirmwareBusy,
+                    autoFirmwareStatus = autoFirmwareStatus,
+                    onAppLaunch = { app -> launchingApp = app },
+                    onShowAppInfo = { app -> appsListViewModel.showAppInfo(app) },
+                    onOpenCustomConfig = { app ->
+                        navController.navigate(customConfigRoute(app.titleId, app.title)) {
+                            launchSingleTop = true
+                        }
+                    },
+                    onDeleteApp = { app -> appsListViewModel.runAppAction(app, AppAction.DELETE_APPLICATION) },
+                    onInstallClick = { installViewModel.showSheet() },
+                    onAutoInstallFirmware = { startAutoFirmware() },
+                    onOpenPkgj = {
+                        navController.navigate(ROUTE_PKGJ) {
+                            launchSingleTop = true
+                        }
+                    },
+                    onOpenSettings = {
+                        navController.navigate(ROUTE_SETTINGS) {
+                            launchSingleTop = true
+                        }
+                    },
+                    onSwitchToClassicList = { useVitaLiveArea = false },
+                    onRefresh = { appsListViewModel.refreshAppsList(syncCompatibility = true) }
+                )
+            } else {
+                AppsListScreen(
+                    apps = appsListViewModel.apps,
+                    initialized = appsListViewModel.initialized,
+                    loading = appsListViewModel.loading,
+                    appVersion = appsListViewModel.appVersion,
+                    searchQuery = appsListViewModel.searchQuery,
+                    sortOption = appsListViewModel.sortOption,
+                    viewMode = appsListViewModel.viewMode,
+                    updateCheckInProgress = appsListViewModel.updateCheckInProgress,
+                    updateCheckResult = appsListViewModel.updateCheckResult,
+                    firmwareInstallState = appsListViewModel.firmwareInstallState,
+                    actionInProgress = appsListViewModel.actionInProgress,
+                    actionResultMessage = appsListViewModel.actionResultMessage,
+                    selectionMode = appsListViewModel.selectionMode,
+                    selectedAppIds = appsListViewModel.selectedAppIds,
+                    resolveAvailableActions = { app -> appsListViewModel.getAvailableActions(app.titleId) },
+                    onAppSelected = { app -> launchingApp = app },
+                    onRunAppAction = { app, action -> appsListViewModel.runAppAction(app, action) },
+                    onPrepareAppActions = { app -> appsListViewModel.prepareAppActions(app) },
+                    onShowAppInfo = { app -> appsListViewModel.showAppInfo(app) },
+                    onToggleAppSelection = { app -> appsListViewModel.toggleAppSelection(app) },
+                    onSetSelectionMode = { enabled -> appsListViewModel.updateSelectionMode(enabled) },
+                    onSelectAllVisible = { appsListViewModel.selectAllVisibleApps() },
+                    onRunBatchDeleteSelected = { appsListViewModel.runBatchDeleteSelected() },
+                    onDismissActionResult = { appsListViewModel.dismissActionResult() },
+                    onSearchChanged = { appsListViewModel.setSearch(it) },
+                    onSortChanged = { appsListViewModel.setSort(it) },
+                    onViewModeToggle = { useVitaLiveArea = true },
+                    onCheckForUpdates = { appsListViewModel.checkForUpdates() },
+                    onDismissUpdateCheckResult = { appsListViewModel.dismissUpdateCheckResult() },
+                    onRefresh = { appsListViewModel.refreshAppsList(syncCompatibility = true) },
+                    onInstallClick = { installViewModel.showSheet() },
+                    onOpenSettings = {
+                        navController.navigate(ROUTE_SETTINGS) {
+                            launchSingleTop = true
+                        }
+                    },
+                    onOpenTrophyManager = {
+                        navController.navigate(ROUTE_TROPHIES) {
+                            launchSingleTop = true
+                        }
+                    },
+                    onOpenUserManagement = {
+                        navController.navigate(ROUTE_USER_MANAGEMENT) {
+                            launchSingleTop = true
+                        }
+                    },
+                    onOpenWelcomeScreen = {
+                        navController.navigate(ROUTE_INITIAL_SETUP_MANUAL) {
+                            launchSingleTop = true
+                        }
+                    },
+                    onOpenCustomConfig = { app ->
+                        navController.navigate(customConfigRoute(app.titleId, app.title)) {
+                            launchSingleTop = true
+                        }
+                    },
+                    onCreateAppShortcut = onCreateAppShortcut
+                )
+            }
+        }
+
+        composable(ROUTE_PKGJ) {
+            PkgjScreen(
+                manager = pkgjManager,
+                installedTitleIds = appsListViewModel.apps.map { it.titleId }.toSet(),
+                onBack = { navController.popBackStack() }
             )
         }
 
@@ -375,5 +506,27 @@ fun AppNavigation(
                 }
             )
         }
+    }
+
+    launchingApp?.let { app ->
+        LaunchedEffect(app.titleId) {
+            DeviceAutoTuner.applyForGameIfUnconfigured(context, app)
+        }
+        VitaGameLaunchOverlay(
+            app = app,
+            onLaunchReady = {
+                onAppLaunch(app)
+                scope.launch {
+                    delay(700L)
+                    launchingApp = null
+                }
+            }
+        )
+    }
+
+    if (showStartupBoot) {
+        VitaStartupBootOverlay(
+            onFinished = { showStartupBoot = false }
+        )
     }
 }

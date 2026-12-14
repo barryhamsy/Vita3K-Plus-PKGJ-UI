@@ -10,6 +10,7 @@ import android.os.Environment
 import android.provider.Settings
 import androidx.core.content.ContextCompat
 import androidx.documentfile.provider.DocumentFile
+import java.io.File
 
 object StorageAccess {
 
@@ -101,20 +102,38 @@ object StorageAccess {
 
     @JvmStatic
     fun resolveTreeFilePaths(context: Context, treeUri: Uri, allowedExtensions: Set<String>): List<String> {
-        val tree = DocumentFile.fromTreeUri(context, treeUri) ?: return emptyList()
         val normalizedExtensions = allowedExtensions
             .map(String::lowercase)
             .toSet()
 
-        return tree.listFiles()
-            .asSequence()
-            .filter(DocumentFile::isFile)
-            .filter { document -> matchesAllowedExtension(document.name, normalizedExtensions) }
-            .mapNotNull { document -> resolveUriToPath(context, document.uri) }
-            .filter(String::isNotBlank)
-            .distinct()
-            .sorted()
-            .toList()
+        val rootPath = resolveTreeUriToPath(context, treeUri)
+        if (!rootPath.isNullOrBlank()) {
+            val rootDir = File(rootPath)
+            if (rootDir.isDirectory) {
+                return rootDir.walkTopDown()
+                    .filter { it.isFile && matchesAllowedExtension(it.name, normalizedExtensions) }
+                    .map { it.absolutePath }
+                    .distinct()
+                    .sorted()
+                    .toList()
+            }
+        }
+
+        val tree = DocumentFile.fromTreeUri(context, treeUri) ?: return emptyList()
+        val results = mutableListOf<String>()
+        fun walk(dir: DocumentFile) {
+            for (child in dir.listFiles()) {
+                if (child.isDirectory) {
+                    walk(child)
+                } else if (child.isFile && matchesAllowedExtension(child.name, normalizedExtensions)) {
+                    resolveUriToPath(context, child.uri)
+                        ?.takeIf(String::isNotBlank)
+                        ?.let(results::add)
+                }
+            }
+        }
+        walk(tree)
+        return results.distinct().sorted()
     }
 
     @JvmStatic

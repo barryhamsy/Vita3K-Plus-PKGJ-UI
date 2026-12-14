@@ -2,15 +2,22 @@ package org.vita3k.emulator
 
 import android.os.Build
 import android.os.Bundle
+import android.view.InputDevice
+import android.view.KeyEvent
+import android.view.MotionEvent
 import android.widget.Toast
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import org.vita3k.emulator.data.AppInfo
 import org.vita3k.emulator.data.AppStorage
 import org.vita3k.emulator.ui.navigation.AppNavigation
 import org.vita3k.emulator.ui.theme.Vita3KTheme
+import org.vita3k.emulator.ui.vita.VitaControllerBus
 import org.vita3k.emulator.ui.viewmodel.AppsListViewModel
 import org.vita3k.emulator.ui.viewmodel.InstallViewModel
 import org.vita3k.emulator.ui.viewmodel.SettingsViewModel
@@ -103,6 +110,7 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        applyImmersiveFullscreen()
         prepareFrontendRuntime()
         setTheme(R.style.Theme_Vita3K)
 
@@ -173,9 +181,91 @@ class MainActivity : AppCompatActivity() {
         ensureStorageAccess()
     }
 
+    fun runWithStorageAccess(onGranted: () -> Unit) {
+        pendingFileCallback = null
+        pendingFolderCallback = null
+        pendingArchiveFolderCallback = null
+        pendingInstallFileExtensions = null
+        pendingArchiveFolderExtensions = null
+        pendingStorageAction = onGranted
+        ensureStorageAccess()
+    }
+
     override fun onResume() {
         super.onResume()
+        applyImmersiveFullscreen()
         prepareFrontendRuntime()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            applyImmersiveFullscreen()
+        }
+    }
+
+    private fun applyImmersiveFullscreen() {
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        WindowInsetsControllerCompat(window, window.decorView).apply {
+            systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            hide(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+
+    private var lastMotionDx = 0
+    private var lastMotionDy = 0
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (VitaControllerBus.isActive && VitaControllerBus.isHandledKey(event.keyCode)) {
+            if (event.action == KeyEvent.ACTION_DOWN) {
+                VitaControllerBus.dispatchKey(event.keyCode)
+            }
+            return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+        val isJoystick = (event.source and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK ||
+            (event.source and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD ||
+            (event.source and InputDevice.SOURCE_DPAD) == InputDevice.SOURCE_DPAD
+        if (isJoystick && VitaControllerBus.isActive) {
+            if (event.action == MotionEvent.ACTION_UP || event.action == MotionEvent.ACTION_CANCEL) {
+                lastMotionDx = 0
+                lastMotionDy = 0
+                return true
+            }
+            if (event.action == MotionEvent.ACTION_MOVE) {
+                val hatX = event.getAxisValue(MotionEvent.AXIS_HAT_X)
+                val hatY = event.getAxisValue(MotionEvent.AXIS_HAT_Y)
+                val stickX = event.getAxisValue(MotionEvent.AXIS_X)
+                val stickY = event.getAxisValue(MotionEvent.AXIS_Y)
+
+                val rawX = if (kotlin.math.abs(hatX) > 0.35f) hatX else stickX
+                val rawY = if (kotlin.math.abs(hatY) > 0.35f) hatY else stickY
+                val dx = when {
+                    rawX < -0.5f -> -1
+                    rawX > 0.5f -> 1
+                    kotlin.math.abs(rawX) < 0.35f -> 0
+                    else -> lastMotionDx
+                }
+                val dy = when {
+                    rawY < -0.5f -> -1
+                    rawY > 0.5f -> 1
+                    kotlin.math.abs(rawY) < 0.35f -> 0
+                    else -> lastMotionDy
+                }
+                if (dx != lastMotionDx || dy != lastMotionDy) {
+                    lastMotionDx = dx
+                    lastMotionDy = dy
+                    if (VitaControllerBus.dispatchDirection(dx, dy)) {
+                        return true
+                    }
+                }
+                return true
+            }
+        }
+        return super.dispatchGenericMotionEvent(event)
     }
 
     private fun ensureStorageAccess() {

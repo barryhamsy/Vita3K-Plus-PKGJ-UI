@@ -2,6 +2,8 @@ package org.vita3k.emulator.ui.screens
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.Inventory2
@@ -41,40 +43,60 @@ fun InstallBottomSheet(
         containerColor = MaterialTheme.colorScheme.surface,
         contentColor = MaterialTheme.colorScheme.onSurface
     ) {
-        Text(
-            stringResource(R.string.install_sheet_title),
-            style = MaterialTheme.typography.titleLarge,
-            modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp)
-        )
-        ListItem(
-            headlineContent = { Text(stringResource(R.string.install_firmware_title)) },
-            supportingContent = { Text(stringResource(R.string.install_firmware_desc)) },
-            leadingContent = { Icon(Icons.Default.SystemUpdate, contentDescription = null) },
-            colors = itemColors,
-            modifier = Modifier.clickable { onSelectType(InstallType.FIRMWARE) }
-        )
-        ListItem(
-            headlineContent = { Text(stringResource(R.string.install_pkg_title)) },
-            supportingContent = { Text(stringResource(R.string.install_pkg_desc)) },
-            leadingContent = { Icon(Icons.Default.Inventory2, contentDescription = null) },
-            colors = itemColors,
-            modifier = Modifier.clickable { onSelectType(InstallType.PKG) }
-        )
-        ListItem(
-            headlineContent = { Text(stringResource(R.string.install_archive_title)) },
-            supportingContent = { Text(stringResource(R.string.install_archive_desc)) },
-            leadingContent = { Icon(Icons.Default.FolderZip, contentDescription = null) },
-            colors = itemColors,
-            modifier = Modifier.clickable { onSelectType(InstallType.ARCHIVE) }
-        )
-        ListItem(
-            headlineContent = { Text(stringResource(R.string.install_license_title)) },
-            supportingContent = { Text(stringResource(R.string.install_license_desc)) },
-            leadingContent = { Icon(Icons.Default.Key, contentDescription = null) },
-            colors = itemColors,
-            modifier = Modifier.clickable { onSelectType(InstallType.LICENSE) }
-        )
-        Spacer(modifier = Modifier.height(24.dp))
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+        ) {
+            Text(
+                stringResource(R.string.install_sheet_title),
+                style = MaterialTheme.typography.titleLarge,
+                modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp)
+            )
+            ListItem(
+                headlineContent = { Text("Auto-Install Folder") },
+                supportingContent = { Text("Select a folder (including subfolders) to auto-install all .pkg + .rif, .vpk, and .zip files") },
+                leadingContent = { Icon(Icons.Default.FolderZip, contentDescription = null) },
+                colors = itemColors,
+                modifier = Modifier.clickable { onSelectType(InstallType.FOLDER) }
+            )
+            ListItem(
+                headlineContent = { Text("Auto-Install Firmware") },
+                supportingContent = { Text("Automatically download and install official PS Vita firmware & fonts") },
+                leadingContent = { Icon(Icons.Default.SystemUpdate, contentDescription = null) },
+                colors = itemColors,
+                modifier = Modifier.clickable { onSelectType(InstallType.AUTO_FIRMWARE) }
+            )
+            ListItem(
+                headlineContent = { Text(stringResource(R.string.install_firmware_title)) },
+                supportingContent = { Text(stringResource(R.string.install_firmware_desc)) },
+                leadingContent = { Icon(Icons.Default.SystemUpdate, contentDescription = null) },
+                colors = itemColors,
+                modifier = Modifier.clickable { onSelectType(InstallType.FIRMWARE) }
+            )
+            ListItem(
+                headlineContent = { Text(stringResource(R.string.install_pkg_title)) },
+                supportingContent = { Text(stringResource(R.string.install_pkg_desc)) },
+                leadingContent = { Icon(Icons.Default.Inventory2, contentDescription = null) },
+                colors = itemColors,
+                modifier = Modifier.clickable { onSelectType(InstallType.PKG) }
+            )
+            ListItem(
+                headlineContent = { Text(stringResource(R.string.install_archive_title)) },
+                supportingContent = { Text(stringResource(R.string.install_archive_desc)) },
+                leadingContent = { Icon(Icons.Default.FolderZip, contentDescription = null) },
+                colors = itemColors,
+                modifier = Modifier.clickable { onSelectType(InstallType.ARCHIVE) }
+            )
+            ListItem(
+                headlineContent = { Text(stringResource(R.string.install_license_title)) },
+                supportingContent = { Text(stringResource(R.string.install_license_desc)) },
+                leadingContent = { Icon(Icons.Default.Key, contentDescription = null) },
+                colors = itemColors,
+                modifier = Modifier.clickable { onSelectType(InstallType.LICENSE) }
+            )
+            Spacer(modifier = Modifier.height(24.dp))
+        }
     }
 }
 

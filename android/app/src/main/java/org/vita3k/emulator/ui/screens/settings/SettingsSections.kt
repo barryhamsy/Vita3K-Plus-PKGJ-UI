@@ -30,6 +30,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -42,7 +43,9 @@ import org.vita3k.emulator.NativeLib
 import org.vita3k.emulator.R
 import org.vita3k.emulator.ConnectedGamepad
 import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.launch
 import org.vita3k.emulator.data.CustomDriverLoadStatus
+import org.vita3k.emulator.data.DeviceAutoTuner
 import org.vita3k.emulator.data.EmulatorConfig
 import org.vita3k.emulator.data.VitaDocumentsProvider
 import org.vita3k.emulator.data.FirmwareLinks
@@ -466,6 +469,49 @@ private fun GpuSettingsSection(
         onShowHelp: (SettingsHelpEntry) -> Unit
     ) {
         val isVulkan = isVulkanBackend(cfg.backendRenderer)
+        val context = LocalContext.current
+        val scope = rememberCoroutineScope()
+
+        FilledTonalButton(
+            onClick = {
+                scope.launch {
+                    val summary = DeviceAutoTuner.applyOptimalSettings(context)
+                    if (summary != null) {
+                        onUpdate {
+                            cpuOpt = true
+                            accurateThreadScheduling = true
+                            backendRenderer = "Vulkan"
+                            highAccuracy = true
+                            disableSurfaceSync = false
+                            asyncPipelineCompilation = summary.asyncPipelineCompilation
+                            shaderCache = true
+                            textureCache = true
+                            memoryMapping = summary.memoryMapping
+                            resolutionMultiplier = summary.resolutionMultiplier
+                            anisotropicFiltering = summary.anisotropicFiltering
+                            screenFilter = summary.screenFilter
+                            if (!isPerApp) {
+                                turboMode = summary.turboMode
+                            }
+                        }
+                        Toast.makeText(
+                            context,
+                            "Auto-detected ${summary.profileName}: ${summary.resolutionMultiplier}x, ${summary.memoryMapping}, ${summary.anisotropicFiltering}x AF",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                }
+            },
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(
+                if (isPerApp) {
+                    "Auto-Detect Best Settings for This Game"
+                } else {
+                    "Auto-Detect Optimal Settings for This Device"
+                }
+            )
+        }
 
         SettingsSectionCard(
             title = stringResource(R.string.settings_gpu_renderer_section),
